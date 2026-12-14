@@ -398,17 +398,12 @@ async def run(context: PipelineContext) -> StageResult:
             override_confidence=confidence,
         )
     except ImportError as exc:
-        warnings.append(
-            f"Model '{model_name}' not available ({exc}). "
-            f"Falling back to stub model — zero detections will be returned."
-        )
-        logs.append(f"[{STAGE_NAME}] WARNING: {warnings[-1]}")
-        config = ObjectDetectorConfig(model_name="stub")
-        detector = ObjectDetector(config=config)
-        result = detector.detect_keyframes(
-            keyframe_paths=frames_after_preprocess,
-            keyframe_timestamps=preproc_to_ts,
-            frame_numbers=preproc_to_frame,
+        return StageResult(
+            success=False,
+            stage_name=STAGE_NAME,
+            duration_ms=int((time.perf_counter() - start) * 1000),
+            errors=[f"Detection model '{model_name}' unavailable: {exc}. Install backend requirements and retry."],
+            logs=logs,
         )
     except (KeyboardInterrupt, SystemExit):
         raise

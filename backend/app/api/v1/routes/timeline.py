@@ -10,7 +10,7 @@ import logging
 import os
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form
 from fastapi.responses import FileResponse
 
 from app.repositories.inmemory import get_event_repo, get_job_repo, get_video_repo
@@ -123,6 +123,94 @@ async def serve_crop(job_id: str, filename: str):
         media_type="image/jpeg",
         headers={"Cache-Control": "public, max-age=3600"},
     )
+
+
+@router.post("/search-person")
+async def search_person_photo(
+    video_id: str = Form(...),
+    photo: UploadFile = File(...),
+):
+    """Compare a temporary reference photo with this video's ReID gallery."""
+    import cv2
+    import numpy as np
+    from app.utils.person_reid import AppearanceEmbedder
+
+    if photo.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise HTTPException(status_code=415, detail="Upload a JPEG, PNG, or WebP image.")
+    data = await photo.read(8 * 1024 * 1024 + 1)
+    if len(data) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Image must be 8 MB or smaller.")
+    reference = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    del data
+    if reference is None or reference.shape[0] < 32 or reference.shape[1] < 16:
+        raise HTTPException(status_code=400, detail="Image could not be read or is too small.")
+
+    video_repo, jobs_repo, event_repo = get_video_repo(), get_job_repo(), get_event_repo()
+    if not await video_repo.get(video_id):
+        raise HTTPException(status_code=404, detail="Processed video was not found.")
+    jobs = await jobs_repo.get_by_video(video_id)
+    jobs = sorted(jobs, key=lambda job: (job.get("status") == "completed", job.get("created_at", "")), reverse=True)
+    job = next((item for item in jobs if item.get("status") == "completed" and item.get("person_gallery")), None)
+    if not job:
+        raise HTTPException(status_code=404, detail="This video has no person gallery to search.")
+
+    gallery = job.get("person_gallery") or {}
+    embedder = AppearanceEmbedder()
+    query = embedder.compute(reference)
+    del reference
+    if not np.linalg.norm(query):
+        raise HTTPException(status_code=422, detail="No usable person appearance found in the photo.")
+
+    candidates = []
+    for label, entry in gallery.items():
+        crop_path = entry.get("best_crop_path")
+        if not crop_path:
+            continue
+        crop = cv2.imread(str(crop_path))
+        if crop is None:
+            continue
+        embedding = embedder.compute(crop)
+        if embedding.shape != query.shape or not np.linalg.norm(embedding):
+            continue
+        score = float(np.dot(query, embedding))
+        candidates.append((score, label, entry))
+    candidates.sort(reverse=True, key=lambda item: item[0])
+    if not candidates:
+        raise HTTPException(status_code=422, detail="Person crops or compatible embeddings are unavailable.")
+
+    threshold = float(os.getenv("TCE_PERSON_SEARCH_MIN_SIMILARITY", "0.72"))
+    margin = float(os.getenv("TCE_PERSON_SEARCH_MIN_MARGIN", "0.04"))
+    best_score, best_label, best_entry = candidates[0]
+    matched = best_score >= threshold and (len(candidates) == 1 or best_score - candidates[1][0] >= margin)
+    result = {"video_id": video_id, "matched": matched, "threshold": threshold,
+              "score_kind": "cosine similarity, not a probability", "candidates": []}
+    selected = candidates[:3] if not matched else candidates[:1]
+    all_events = await event_repo.list_by_video(video_id)
+    for score, label, entry in selected:
+        person_events = [event for event in all_events
+                         if (event.get("evidence") or {}).get("person_label") == label]
+        person_events.sort(key=lambda event: event.get("start_ms") or event.get("timestamp_ms") or 0)
+        deduplicated = []
+        for event in person_events:
+            start = event.get("start_ms") or event.get("timestamp_ms") or 0
+            event_type = event.get("event_type") or event.get("type")
+            duplicate = next((old for old in reversed(deduplicated)
+                if old.get("event_type") == event_type
+                and abs((old.get("start_ms") or old.get("timestamp_ms") or 0) - start) <= 1500), None)
+            if duplicate is None:
+                deduplicated.append(event)
+        crop_path = Path(entry.get("best_crop_path", ""))
+        crop_job_id = crop_path.parent.parent.name if crop_path.parent.name == "crops" else job["id"]
+        candidate = {"person_label": label, "similarity": round(score, 4),
+            "crop_url": _make_crop_url(str(crop_path) if crop_path.exists() else None, crop_job_id),
+            "activities": [
+                {**_enrich_event(event, job["id"]),
+                 "clip_url": f"http://localhost:8000/api/v1/events/{event.get('id')}/clip" if event.get("id") else None}
+                for event in deduplicated
+            ]}
+        result["candidates"].append(candidate)
+    result["match"] = result["candidates"][0] if matched else None
+    return result
 
 
 @router.get("/{video_id}")

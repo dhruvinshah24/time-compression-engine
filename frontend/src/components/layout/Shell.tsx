@@ -36,9 +36,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-5">
             <div className="hidden md:flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-white/[0.03] border border-white/[0.07] text-[11px] font-mono text-slate-300">
               <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]"></span>
-              <span>GPU Accelerated</span>
+              <span>Video Intelligence</span>
               <span className="text-white/20">|</span>
-              <span className="text-indigo-400 font-semibold">5.03× Real-time</span>
+              <span className="text-indigo-400 font-semibold">Local processing</span>
             </div>
 
           </div>

@@ -594,7 +594,7 @@ def extract_frames(
         *time_args,
         "-i", str(video_path),
         "-vf", vf,
-        "-vsync", "vfr",               # variable frame rate output (required with select filter)
+        "-fps_mode", "vfr",               # variable frame rate output (required with select filter)
         "-frame_pts", "1",             # embed PTS in frame (for timestamp recovery)
         "-q:v", str(config.quality),   # JPEG quality
         output_pattern,
@@ -816,7 +816,7 @@ def extract_frames_by_indices(
             "ffmpeg", "-y",
             "-i", str(video_path),
             "-vf", vf,
-            "-vsync", "vfr",
+            "-fps_mode", "vfr",
             "-q:v", str(quality),
             batch_pattern,
         ]
@@ -878,4 +878,3 @@ def extract_frames_by_indices(
         extraction_time_ms=extraction_time_ms,
         config_used=FrameExtractionConfig(frame_skip_rate=1),  # adaptive — no single skip rate
     )
-

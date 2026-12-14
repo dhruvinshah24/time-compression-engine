@@ -98,3 +98,7 @@ datasets/benchmarks/**
 data/real/archive/videos/
 data/real/synthetic/
 
+
+# Frontend source libraries
+!frontend/src/lib/
+!frontend/src/lib/**

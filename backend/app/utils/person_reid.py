@@ -321,6 +321,7 @@ class PersonGallery:
                 "best_crop_path": entry.best_crop_path,
                 "entry_direction": entry.entry_direction,
                 "track_ids": entry.track_ids,
+                "embedding": entry.embedding.astype(float).tolist(),
             }
         return out
 

@@ -308,6 +308,12 @@ class PipelineOrchestrator:
             [o["display_name"] for o in detected_objects_list],
         )
 
+        video_meta = context.metadata.get("video_metadata", {})
+        video_meta_dict = (
+            video_meta if isinstance(video_meta, dict)
+            else getattr(video_meta, "to_dict", lambda: {})()
+        )
+
         # Persist summary / export manifest
         summary = context.metadata.get("summary", {})
         if not isinstance(summary, dict):
@@ -394,11 +400,6 @@ class PipelineOrchestrator:
 
         export_manifest = context.metadata.get("export_manifest", {})
 
-        video_meta = context.metadata.get("video_metadata", {})
-        video_meta_dict = (
-            video_meta if isinstance(video_meta, dict)
-            else getattr(video_meta, "to_dict", lambda: {})()
-        )
 
         await self._job_repo.update(job_id, {
             "status":           "completed",

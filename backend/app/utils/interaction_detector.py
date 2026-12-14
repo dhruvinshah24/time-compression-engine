@@ -178,12 +178,17 @@ class InteractionDetector:
         self,
         person_tracks: list["Track"],
         all_tracks: list["Track"],
+        poses=(),
     ) -> list[InteractionEvent]:
         events: list[InteractionEvent] = []
 
+        poses_by_frame = {}
+        for pose in poses:
+            poses_by_frame.setdefault(pose.frame_number, []).append(pose)
         for p_track in person_tracks:
             if len(p_track.observations) < 2:
                 continue
+            cup_samples = {}
             for obj_track in all_tracks:
                 if obj_track.track_id == p_track.track_id:
                     continue
@@ -194,12 +199,116 @@ class InteractionDetector:
                     continue
 
                 # Detect specific interaction types
+                if obj_cls in _DRINK_CLASSES or obj_cls in _PHONE_CLASSES or obj_cls in _LAPTOP_CLASSES:
+                    contact = []
+                    for frame in _overlapping_frames(p_track, obj_track):
+                        pb = _get_obs_at_frame(p_track, frame).bbox
+                        ob = _get_obs_at_frame(obj_track, frame).bbox
+                        for pose in poses_by_frame.get(frame, []):
+                            nose = pose.keypoints[0]
+                            if nose[2] < .4 or not (pb.x1 <= nose[0] <= pb.x2 and pb.y1 <= nose[1] <= pb.y2):
+                                continue
+                            margin = .055 * pb.height
+                            if not any(k[2] >= .4 and ob.x1-margin <= k[0] <= ob.x2+margin
+                                       and ob.y1-margin <= k[1] <= ob.y2+margin for k in pose.keypoints[9:11]):
+                                continue
+                            contact.append(frame)
+                            if obj_cls in _DRINK_CLASSES:
+                                face_dist = ((ob.cx-nose[0])**2 + (ob.cy-nose[1])**2)**.5 / max(pb.height, .01)
+                                cup_samples[frame] = (face_dist, obj_track)
+                            break
+                    if obj_cls not in _DRINK_CLASSES:
+                        kind = "person_using_laptop" if obj_cls in _LAPTOP_CLASSES else "person_using_phone"
+                        for run in self._runs(contact, .8):
+                            if self._ms(run[-1]-run[0]) >= 1000:
+                                events.append(self._make_event(kind, p_track, obj_track, obj_cls, run, .80,
+                                                               {"source": "sustained_wrist_contact"}))
+                    continue
                 evts = self._check_interaction(p_track, obj_track, obj_cls)
                 events.extend(evts)
+
+            # A cup can be fully occluded at the mouth. Bridge that gap only
+            # after observing a rising vessel and a matching hand trajectory.
+            for obj in all_tracks:
+                if obj.class_name not in _DRINK_CLASSES:
+                    continue
+                samples = sorted(obj.observations, key=lambda o: o.frame_number)
+                if len(samples) < 3:
+                    continue
+                baseline = samples[0].bbox.cy
+                for obs in samples:
+                    frame = obs.frame_number
+                    person = _get_obs_at_frame(p_track, frame)
+                    if person is None:
+                        continue
+                    scale = max(.1, person.bbox.height)
+                    if baseline - obs.bbox.cy < .09 * scale:
+                        baseline = max(baseline, obs.bbox.cy)
+                        continue
+                    candidates = poses_by_frame.get(frame, [])
+                    if len(candidates) != 1:
+                        continue
+                    k = candidates[0].keypoints
+                    wrists = [i for i in (9, 10) if k[i, 2] >= .4]
+                    if not wrists:
+                        continue
+                    wrist = min(wrists, key=lambda i: (k[i,0]-obs.bbox.cx)**2+(k[i,1]-obs.bbox.cy)**2)
+                    if ((k[wrist,0]-obs.bbox.cx)**2+(k[wrist,1]-obs.bbox.cy)**2)**.5 > .22*scale:
+                        continue
+                    raised = []
+                    lowered = None
+                    for fn, poses_at_time in sorted(poses_by_frame.items()):
+                        if fn <= frame or fn > frame + self.fps*10 or len(poses_at_time) != 1:
+                            continue
+                        kp = poses_at_time[0].keypoints
+                        if min(kp[0,2], kp[wrist,2]) < .4:
+                            continue
+                        distance = ((kp[wrist,0]-kp[0,0])**2+(kp[wrist,1]-kp[0,1])**2)**.5
+                        if distance < .34*scale and kp[wrist,1] < obs.bbox.cy - .13*scale:
+                            raised.append(fn)
+                        elif raised and kp[wrist,1] >= obs.bbox.cy - .04*scale:
+                            lowered = fn
+                            break
+                        elif not raised and fn-frame > self.fps*1.5:
+                            break
+                    if lowered and raised and self._ms(raised[-1]-raised[0]) >= 500:
+                        evidence = {"source":"observed_cup_lift_and_returning_wrist", "object":obj.class_name}
+                        for kind, interval in [
+                            ("person_picked_up_"+obj.class_name, [frame, raised[0]]),
+                            ("person_drinking", [raised[0], raised[-1]]),
+                            ("person_lowered_"+obj.class_name, [raised[-1], lowered]),
+                        ]:
+                            events.append(self._make_event(kind, p_track, obj, obj.class_name, interval, .78, evidence.copy()))
+                        break
+
+            near_face = [f for f, (dist, _) in sorted(cup_samples.items()) if dist <= .15]
+            for run in self._runs(near_face, 1.0):
+                if self._ms(run[-1] - run[0]) < 400:
+                    continue
+                obj = cup_samples[run[0]][1]
+                before = [f for f, (d, _) in cup_samples.items() if d >= .25 and 0 < run[0]-f <= self.fps*2]
+                after = [f for f, (d, _) in cup_samples.items() if d >= .25 and 0 < f-run[-1] <= self.fps*2]
+                cls = obj.class_name
+                if before:
+                    events.append(self._make_event("person_picked_up_"+cls, p_track, obj, cls,
+                                  [max(before), run[0]], .80, {"source":"hand_and_cup_approach_face"}))
+                events.append(self._make_event("person_drinking", p_track, obj, cls, run, .83,
+                              {"source":"cup_and_hand_at_face"}))
+                if after:
+                    events.append(self._make_event("person_lowered_"+cls, p_track, obj, cls,
+                                  [run[-1],min(after)], .80, {"source":"hand_and_cup_leave_face"}))
 
         # Remove duplicate interactions (same type + same object class within 3s)
         events = self._dedup(events)
         return events
+
+    def _runs(self, frames, gap_seconds):
+        runs = []
+        for frame in sorted(set(frames)):
+            if not runs or frame - runs[-1][-1] > self.fps * gap_seconds:
+                runs.append([])
+            runs[-1].append(frame)
+        return runs
 
     def _check_interaction(
         self,
@@ -556,13 +665,17 @@ class InteractionDetector:
         return self._dedup(results)
 
     def _dedup(self, events: list[InteractionEvent]) -> list[InteractionEvent]:
-        """Remove duplicate interactions of the same type within 3 seconds."""
-        seen: dict[str, float] = {}  # event_type -> last_start_ms
-        out = []
-        for e in sorted(events, key=lambda x: x.start_ms):
-            key = f"{e.event_type}_{e.track_id}"
-            last = seen.get(key, -99999)
-            if e.start_ms - last > 3000:
-                out.append(e)
-                seen[key] = e.start_ms
-        return out
+        """Coalesce overlapping evidence for the same actor and object."""
+        latest = {}
+        result = []
+        for event in sorted(events, key=lambda item: item.start_ms):
+            key = (event.track_id, event.object_track_id, event.event_type)
+            previous = latest.get(key)
+            if previous is not None and event.start_ms <= previous.end_ms:
+                previous.end_ms = max(previous.end_ms, event.end_ms)
+                previous.end_frame = max(previous.end_frame, event.end_frame)
+                previous.confidence = max(previous.confidence, event.confidence)
+                continue
+            result.append(event)
+            latest[key] = event
+        return result

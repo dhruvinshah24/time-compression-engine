@@ -236,7 +236,10 @@ def analyze_pose_frames(
             if kps_data is None or len(kps_data) == 0:
                 continue
             for person_kps in kps_data:
-                kps_np = person_kps.cpu().numpy()  # (17, 3)
+                kps_np = person_kps.cpu().numpy().copy()
+                height, width = pred.orig_shape
+                kps_np[:, 0] /= width
+                kps_np[:, 1] /= height
                 classification = classify_pose(kps_np)
                 fp = FramePose(
                     frame_number=frame_num,

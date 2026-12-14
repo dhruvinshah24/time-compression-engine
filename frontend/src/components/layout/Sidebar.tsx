@@ -1,11 +1,12 @@
 'use client';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Upload, Zap, BarChart3, Settings, BookOpen } from 'lucide-react';
+import { LayoutDashboard, Upload, Zap, BarChart3, Settings, BookOpen, Search } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 const navItems = [
   { name: 'Dashboard',  href: '/',           icon: LayoutDashboard },
+  { name: 'People Search', href: '/people-search', icon: Search },
   { name: 'Upload',     href: '/upload',      icon: Upload },
   { name: 'Events',     href: '/events',      icon: Zap },
   { name: 'Analytics',  href: '/analytics',   icon: BarChart3 },
@@ -126,7 +127,7 @@ export function Sidebar() {
           </div>
           <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
             <span>v1.1 Intelligence</span>
-            <span>RTX 5050</span>
+            <span>Local engine</span>
           </div>
         </div>
       </div>

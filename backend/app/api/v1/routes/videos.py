@@ -1,10 +1,11 @@
 """Videos route — reads from InMemoryVideoRepository."""
 import logging
 import os
+import shutil
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
-from app.repositories.inmemory import get_video_repo, get_job_repo
+from app.repositories.inmemory import get_event_repo, get_job_repo, get_video_repo
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -40,11 +41,71 @@ async def get_video(video_id: str):
 
 @router.delete("/{video_id}")
 async def delete_video(video_id: str):
+    """Delete a video record, its jobs, events, and all associated files on disk."""
+    from app.utils.storage import get_storage_root
+
     repo = get_video_repo()
-    deleted = await repo.delete(video_id)
-    if not deleted:
+    job_repo = get_job_repo()
+    event_repo = get_event_repo()
+
+    video = await repo.get(video_id)
+    if not video:
         raise HTTPException(status_code=404, detail=f"Video {video_id} not found")
-    return {"status": "deleted", "video_id": video_id}
+
+    # Collect job IDs before deleting records
+    jobs = await job_repo.get_by_video(video_id)
+    job_ids = [j["id"] for j in jobs if j.get("id")]
+
+    # Delete associated jobs & events from in-memory repositories
+    deleted_jobs = 0
+    for jid in job_ids:
+        if await job_repo.delete(jid):
+            deleted_jobs += 1
+
+    deleted_events = 0
+    events = await event_repo.list_by_video(video_id)
+    for evt in events:
+        eid = evt.get("id")
+        if eid and await event_repo.delete(eid):
+            deleted_events += 1
+
+    await repo.delete(video_id)
+
+    # Clean up on-disk storage (uploads, crops, extracted frames, processed outputs)
+    storage_root = get_storage_root()
+    tce_root = storage_root.parent
+    removed_dirs: list[str] = []
+    for jid in job_ids:
+        for candidate in (
+            tce_root / "storage" / "uploads" / jid,
+            tce_root / "storage" / "processed" / jid,
+            storage_root / "frames" / jid,
+            storage_root / "crops" / jid,
+        ):
+            if candidate.exists():
+                try:
+                    shutil.rmtree(candidate, ignore_errors=True)
+                    removed_dirs.append(str(candidate))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Failed to remove %s: %s", candidate, exc)
+
+    # Remove direct video file path if it still exists
+    raw_path = video.get("file_path") or video.get("path")
+    if raw_path:
+        p = Path(raw_path)
+        if p.exists() and p.is_file():
+            try:
+                p.unlink()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to delete video file %s: %s", p, exc)
+
+    return {
+        "status": "deleted",
+        "video_id": video_id,
+        "deleted_jobs": deleted_jobs,
+        "deleted_events": deleted_events,
+        "removed_dirs": len(removed_dirs),
+    }
 
 
 @router.get("/{video_id}/stream")

@@ -26,6 +26,6 @@ scipy>=1.13.0
 # Phase 3B: object detection (optional — system degrades gracefully without it)
 ultralytics>=8.3.0
 
-opencv-python>=4.10.0
+opencv-python>=4.10.0,<5.0
 torch>=2.5.0
 torchvision>=0.20.0

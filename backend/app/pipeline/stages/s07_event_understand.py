@@ -727,7 +727,10 @@ async def run(context: PipelineContext) -> StageResult:
             if activity is None:
                 continue
 
-            label = track_to_label.get(track.track_id, f"Track-{track.track_id}")
+            # Skip phantom/filtered tracks that were rejected by the ReID quality gate
+            if track.track_id not in track_to_label:
+                continue
+            label = track_to_label[track.track_id]
             gallery_entry = person_gallery.get(label, {})
             crop_path = gallery_entry.get("best_crop_path")
 

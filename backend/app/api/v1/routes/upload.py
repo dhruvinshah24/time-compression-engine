@@ -249,10 +249,10 @@ async def upload_video(
 
             # ── Per-class confidence thresholds ──────────────────────────────
             "per_class_confidence": {
-                "person":    0.25,
-                "man":       0.25,
-                "woman":     0.25,
-                "child":     0.22,
+                "person":    0.40,
+                "man":       0.40,
+                "woman":     0.40,
+                "child":     0.35,
                 "bicycle":   0.35,
                 "car":       0.35,
                 "motorcycle":0.35,
@@ -274,13 +274,18 @@ async def upload_video(
             "sahi_tile_size":               640,
             "sahi_overlap":                 0.2,
 
+            # ── Scene change / keyframe dedup ────────────────────────────────
+            # 0.008 preserves smooth indoor conversations & walking (0.02 dropped ~92%!)
+            "scene_change_duplicate_threshold": 0.008,
+
             # ── Tracker ──────────────────────────────────────────────────────
             "tracker_max_lost":             15,
             "tracker_iou_threshold":        0.25,
-            "tracker_min_confirm":          2,
+            "tracker_min_confirm":          3,
 
-            # ── ReID ──────────────────────────────────────────────────────────
-            "reid_similarity_threshold":    0.52,
+            # ── ReID & Face Visibility Gate (YuNet + SFace + Youtu ReID) ─────
+            "reid_similarity_threshold":    0.56,
+            "face_quality_threshold":       0.62,
 
             # ── Event understanding ────────────────────────────────────────────
             "event_min_confidence":         0.30,
@@ -294,7 +299,8 @@ async def upload_video(
             "pose_min_consecutive":         3,
 
             # ── Brightness ────────────────────────────────────────────────────
-            "brightness_threshold":         15.0,
+            # Real room light switches shift mean luma by 35-80+; 15 fired on dark shirts!
+            "brightness_threshold":         35.0,
         },
     )
 

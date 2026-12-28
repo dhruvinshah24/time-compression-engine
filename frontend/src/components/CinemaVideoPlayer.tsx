@@ -10,13 +10,18 @@ import { API_BASE } from '@/lib/api/client';
 
 interface Person {
   person_label: string;
+  display_name?: string;
+  identified?: boolean;
+  face_visible?: boolean;
+  face_quality?: number;
+  face_reason?: string;
   description?: string;
   first_seen_ms: number;
   last_seen_ms: number;
   observation_count: number;
   entry_direction?: string;
-  crop_url?: string;
-  context_url?: string;
+  crop_url?: string | null;
+  context_url?: string | null;
   track_ids: number[];
 }
 

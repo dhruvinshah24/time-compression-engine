@@ -29,13 +29,18 @@ export interface DetectedObject {
 
 export interface Person {
   person_label: string;
+  display_name?: string;
+  identified?: boolean;
+  face_visible?: boolean;
+  face_quality?: number;
+  face_reason?: string;
   description?: string;
   first_seen_ms: number;
   last_seen_ms: number;
   observation_count: number;
   entry_direction?: string;
-  crop_url?: string;
-  context_url?: string;
+  crop_url?: string | null;
+  context_url?: string | null;
   track_ids: number[];
 }
 
@@ -72,6 +77,8 @@ export interface TimelineData {
   vehicle_events: EventRecord[];
   persons: Person[];
   unique_persons: number;
+  identified_persons?: number;
+  unidentified_persons?: number;
   summary?: {
     overview?: string;
     narrative?: string;
@@ -331,7 +338,10 @@ export default function TimelinePage() {
               <span>ACTOR REGISTRY</span>
             </div>
             <span className="px-2 py-0.5 rounded-full bg-cyan-400/10 border border-cyan-400/30 text-[10px] font-mono text-cyan-300 font-bold">
-              {data.persons.length} IDENTIFIED
+              {data.identified_persons ?? data.persons.filter(p => p.face_visible && p.crop_url).length} ID
+              {(data.unidentified_persons ?? data.persons.filter(p => !p.face_visible || !p.crop_url).length) > 0
+                ? ` · ${data.unidentified_persons ?? data.persons.filter(p => !p.face_visible || !p.crop_url).length} UNID`
+                : ''}
             </span>
           </div>
 
@@ -356,9 +366,14 @@ export default function TimelinePage() {
               const durationSec = ((person.last_seen_ms - person.first_seen_ms) / 1000);
               const pEvts = allEvents.filter(e => e.person_label === person.person_label).length;
 
-              const cropSrc = person.crop_url
+              const hasVerifiedFace = Boolean(person.face_visible && person.crop_url);
+              const cropSrc = hasVerifiedFace && person.crop_url
                 ? (person.crop_url.startsWith('http') ? person.crop_url : `http://localhost:8000${person.crop_url}`)
                 : null;
+              const displayLabel = hasVerifiedFace
+                ? (person.display_name || person.person_label)
+                : 'Unidentified Person';
+              const facePct = Math.round((person.face_quality ?? 0) * 100);
 
               return (
                 <div
@@ -389,35 +404,48 @@ export default function TimelinePage() {
                       {cropSrc ? (
                         <img
                           src={cropSrc}
-                          alt={person.person_label}
-                          className="w-full h-full object-cover group-hover/thumb:scale-110 transition-transform duration-500"
+                          alt={displayLabel}
+                          className="w-full h-full object-cover object-top group-hover/thumb:scale-110 transition-transform duration-500"
                         />
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center text-white/30">
-                          <Users size={20} />
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-1 px-1 text-center text-white/30 bg-white/[0.02]">
+                          <Users size={18} className="opacity-50" />
+                          <span className="text-[7px] font-mono leading-tight uppercase tracking-wider text-white/35">
+                            No face
+                          </span>
                         </div>
                       )}
 
-                      <motion.div
-                        className="absolute left-0 right-0 h-[1.5px] bg-cyan-400/60 z-20 shadow-[0_0_6px_#00d4ff]"
-                        animate={{ top: ['0%', '100%'] }}
-                        transition={{ duration: 2.2, repeat: Infinity, ease: 'linear' }}
-                      />
+                      {cropSrc && (
+                        <motion.div
+                          className="absolute left-0 right-0 h-[1.5px] bg-cyan-400/60 z-20 shadow-[0_0_6px_#00d4ff]"
+                          animate={{ top: ['0%', '100%'] }}
+                          transition={{ duration: 2.2, repeat: Infinity, ease: 'linear' }}
+                        />
+                      )}
 
-                      <div className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400 z-30 shadow-[0_0_6px_#10b981]" />
+                      <div className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full z-30 ${
+                        cropSrc ? 'bg-emerald-400 shadow-[0_0_6px_#10b981]' : 'bg-amber-400/70'
+                      }`} />
                     </div>
 
                     {/* Person Metadata */}
                     <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
                       <div>
-                        <div className="flex items-center justify-between">
-                          <span className={`text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border uppercase tracking-wider ${accent.text} ${accent.border} ${accent.bg}`}>
-                            {person.person_label}
+                        <div className="flex items-center justify-between gap-1">
+                          <span className={`text-[9px] font-mono font-bold px-1.5 py-0.2 rounded border uppercase tracking-wider truncate ${
+                            hasVerifiedFace
+                              ? `${accent.text} ${accent.border} ${accent.bg}`
+                              : 'text-slate-300 border-white/15 bg-white/5'
+                          }`}>
+                            {displayLabel}
                           </span>
-                          <span className="text-[10px] font-mono text-cyan-300 font-bold">{pEvts} evts</span>
+                          <span className="text-[10px] font-mono text-cyan-300 font-bold shrink-0">{pEvts} evts</span>
                         </div>
                         <p className="text-[11px] text-white/70 font-medium truncate mt-1">
-                          {person.description || accent.tag}
+                          {hasVerifiedFace
+                            ? `${person.description || accent.tag}${facePct > 0 ? ` · Face ${facePct}%` : ''}`
+                            : 'Face not clearly visible'}
                         </p>
                       </div>
 
@@ -457,8 +485,8 @@ export default function TimelinePage() {
           </div>
 
           <div className="p-3 border-t border-white/[0.08] bg-black/40 text-[10px] font-mono text-white/40 flex items-center justify-between">
-            <span>ReID Model: MobileNetV3 L2</span>
-            <span className="text-emerald-400">NORM VERIFIED</span>
+            <span>ReID: Deep + LAB/HSV + Face</span>
+            <span className="text-emerald-400">FACE GATED</span>
           </div>
         </aside>
 

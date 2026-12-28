@@ -16,6 +16,7 @@ import {
   PlaySquare,
   Server,
   ActivitySquare,
+  Trash2,
 } from "lucide-react";
 
 interface JobRecord {
@@ -74,6 +75,23 @@ export default function DashboardPage() {
   const [stats, setStats] = useState<AnalyticsStats | null>(null);
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [deletingVideoId, setDeletingVideoId] = useState<string | null>(null);
+
+  const handleDeleteVideo = async (videoId: string, filename: string) => {
+    if (!window.confirm(`Delete "${filename}" and all its jobs, events, and stored frames?`)) {
+      return;
+    }
+    setDeletingVideoId(videoId);
+    try {
+      await api.videos.delete(videoId);
+      await fetchData();
+    } catch (error) {
+      console.error("Failed to delete video:", error);
+      window.alert("Failed to delete video. Please try again.");
+    } finally {
+      setDeletingVideoId(null);
+    }
+  };
 
   const fetchData = async () => {
     try {
@@ -387,6 +405,15 @@ export default function DashboardPage() {
                           Inspect Pipeline
                         </button>
                       </Link>
+                      <button
+                        onClick={() => handleDeleteVideo(job.video_id, job.filename)}
+                        disabled={deletingVideoId === job.video_id}
+                        title="Delete video and stored data"
+                        aria-label={`Delete ${job.filename}`}
+                        className="flex items-center justify-center rounded border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm font-medium text-rose-400 transition-colors hover:bg-rose-500/20 disabled:opacity-50"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
                     </div>
                   </div>
                 ))

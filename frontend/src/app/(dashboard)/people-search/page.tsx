@@ -6,7 +6,7 @@ import { API_BASE } from '@/lib/api/client';
 
 type Video = { id: string; filename?: string; status?: string };
 type Event = { id?: string; event_id?: string; event_type?: string; display_name?: string; start_ms?: number; timestamp_ms?: number; confidence?: number; evidence?: { clip_path?: string }; };
-type Candidate = { person_label: string; similarity: number; crop_url?: string | null; activities: Event[] };
+type Candidate = { person_label: string; similarity: number; crop_url?: string | null; face_visible?: boolean; activities: Event[] };
 type SearchResult = { matched: boolean; score_kind: string; match: Candidate | null; candidates: Candidate[] };
 
 export default function PeopleSearchPage() {
@@ -20,7 +20,8 @@ export default function PeopleSearchPage() {
 
   useEffect(() => {
     fetch(`${API_BASE}/videos/`).then(r => r.json()).then((rows: Video[]) => {
-      const available = rows.filter(v => v.status === 'completed' || v.id);
+      // Show newest uploaded videos first so the current video is selected by default
+      const available = rows.filter(v => v.id).slice().reverse();
       setVideos(available);
       if (available[0]) setVideoId(available[0].id);
     }).catch(() => setError('Could not load processed videos.'));
@@ -58,7 +59,7 @@ export default function PeopleSearchPage() {
       {error && <p role="alert" className="flex gap-2 text-sm text-rose-300"><AlertCircle size={17}/>{error}</p>}
     </section>
     {result && <section className="space-y-4"><div><h2 className="text-xl font-semibold">{result.matched ? 'Candidate match' : 'No reliable match'}</h2><p className="text-xs text-slate-500 mt-1">Similarity is a visual comparison score, not a probability. Review candidates before drawing conclusions.</p></div>
-      {(result.matched && result.match ? [result.match] : result.candidates).map(candidate => <article key={candidate.person_label} className="surface-card rounded-2xl p-5 space-y-4"><div className="flex items-center gap-4">{candidate.crop_url ? <img src={candidate.crop_url} alt={`${candidate.person_label} gallery crop`} className="w-16 h-20 object-cover rounded-lg"/> : <UserRound/>}<div><h3 className="font-semibold">{candidate.person_label}{result.matched ? ' · candidate' : ''}</h3><p className="text-xs text-slate-400 mt-1">Similarity {candidate.similarity.toFixed(3)} · review manually</p></div></div>{candidate.activities.length ? <div className="space-y-2">{candidate.activities.map((event,i) => <div key={`${event.event_type}-${event.start_ms}-${i}`} className="flex justify-between gap-4 border-t border-white/[.07] pt-2 text-sm"><span>{event.display_name || (event.event_type || '').replaceAll('_',' ')}</span><span className="flex items-center gap-2 text-slate-400 whitespace-nowrap"><Clock3 size={13}/>{((event.start_ms ?? event.timestamp_ms ?? 0)/1000).toFixed(1)}s{(event.id || event.event_id) && <a className="text-indigo-300 hover:text-indigo-200" href={`${API_BASE}/events/${event.id || event.event_id}/clip`} target="_blank" rel="noreferrer">Clip</a>}</span></div>)}</div> : <p className="text-sm text-slate-400">No timeline events are linked to this person.</p>}</article>)}
+      {(result.matched && result.match ? [result.match] : result.candidates).map(candidate => <article key={candidate.person_label} className="surface-card rounded-2xl p-5 space-y-4"><div className="flex items-center gap-4">{candidate.face_visible && candidate.crop_url ? <img src={candidate.crop_url} alt={`${candidate.person_label} face-visible gallery portrait`} className="w-16 h-20 object-cover rounded-lg"/> : <div className="w-16 h-20 rounded-lg border border-white/10 bg-white/[.03] flex flex-col items-center justify-center gap-1 text-slate-500"><UserRound size={20}/><span className="text-[9px] text-center">Face not visible</span></div>}<div><h3 className="font-semibold">{candidate.person_label}{result.matched ? ' · candidate' : ''}</h3><p className="text-xs text-slate-400 mt-1">Similarity {candidate.similarity.toFixed(3)} · review manually</p></div></div>{candidate.activities.length ? <div className="space-y-2">{candidate.activities.map((event,i) => <div key={`${event.event_type}-${event.start_ms}-${i}`} className="flex justify-between gap-4 border-t border-white/[.07] pt-2 text-sm"><span>{event.display_name || (event.event_type || '').replaceAll('_',' ')}</span><span className="flex items-center gap-2 text-slate-400 whitespace-nowrap"><Clock3 size={13}/>{((event.start_ms ?? event.timestamp_ms ?? 0)/1000).toFixed(1)}s{(event.id || event.event_id) && <a className="text-indigo-300 hover:text-indigo-200" href={`${API_BASE}/events/${event.id || event.event_id}/clip`} target="_blank" rel="noreferrer">Clip</a>}</span></div>)}</div> : <p className="text-sm text-slate-400">No timeline events are linked to this person.</p>}</article>)}
     </section>}
   </div>;
 }

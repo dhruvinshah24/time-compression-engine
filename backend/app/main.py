@@ -97,6 +97,19 @@ async def lifespan(app: FastAPI):
                 if not orig_video.exists():
                     orig_video = Path(m_data.get("source_video", ""))
 
+                # Manifests can outlive or be copied beside a different source
+                # video. Never restore their timeline if its timestamps exceed
+                # the actual media duration.
+                if not orig_video.is_file():
+                    continue
+                from app.utils.ffmpeg import probe_video
+                actual_meta = probe_video(orig_video).to_dict()
+                actual_duration_ms = float(actual_meta.get("duration_ms") or 0)
+                clip_ends = [float(c.get("end_ms") or c.get("start_ms") or 0) for c in m_data.get("clips", [])]
+                if actual_duration_ms and clip_ends and max(clip_ends) > actual_duration_ms + 1000:
+                    print(f"[TCE Startup] Skipping stale manifest for {orig_video.name}: clip times exceed media duration")
+                    continue
+
                 filename = "istockphoto-1465956647-640_adpp_is.mp4" if "1465956647" in str(orig_video) else orig_video.name
                 v_size = orig_video.stat().st_size if orig_video.exists() else 2000000
 
@@ -106,14 +119,7 @@ async def lifespan(app: FastAPI):
                     "file_path": str(orig_video),
                     "file_size_bytes": v_size,
                     "source_domain": "office",
-                    "metadata": {
-                        "duration_seconds": 47.8,
-                        "fps": 25.0,
-                        "frame_count": 1195,
-                        "resolution": "640x360",
-                        "duration_hms": "00:00:48",
-                        "profile": "accuracy",
-                    }
+                    "metadata": {**actual_meta, "profile": m_data.get("processing_profile", "restored")}
                 })
 
                 clips = m_data.get("clips", [])
@@ -240,14 +246,7 @@ async def lifespan(app: FastAPI):
                         f"[Export] Exported {len(clips)} verified event clips and summary manifest."
                     ],
                     "event_count": len(events_to_create),
-                    "video_metadata": {
-                        "duration_seconds": 47.8,
-                        "fps": 25.0,
-                        "frame_count": 1195,
-                        "resolution": "640x360",
-                        "duration_hms": "00:00:48",
-                        "profile": "accuracy",
-                    },
+                    "video_metadata": {**actual_meta, "profile": m_data.get("processing_profile", "restored")},
                     "export_manifest": m_data,
                     "summary": summary,
                     "total_duration_ms": 47800,

@@ -72,7 +72,7 @@ def _make_crop_url(crop_path: str | None, job_id: str) -> str | None:
         return None
 
 
-def _enrich_event(evt: dict, job_id: str) -> dict:
+def _enrich_event(evt: dict, job_id: str, person_gallery: dict | None = None) -> dict:
     """Add frontend-friendly fields to an event dict."""
     evidence = evt.get("evidence") or {}
 
@@ -80,6 +80,14 @@ def _enrich_event(evt: dict, job_id: str) -> dict:
     person_label = evidence.get("person_label")
     crop_path    = evidence.get("crop_path")
     description  = evidence.get("description")
+    face_visible = False
+    if person_gallery and person_label in person_gallery:
+        entry = person_gallery[person_label]
+        face_visible = bool(entry.get("face_visible", False))
+        if not face_visible:
+            crop_path = None
+    elif crop_path:
+        face_visible = True
 
     # Prefer narrative description over raw event_type
     display_name = description or evt.get("event_type", "")
@@ -87,7 +95,8 @@ def _enrich_event(evt: dict, job_id: str) -> dict:
     return {
         **evt,
         "person_label": person_label,
-        "crop_url":     _make_crop_url(crop_path, job_id or ""),
+        "face_visible": face_visible,
+        "crop_url":     _make_crop_url(crop_path, job_id or "") if face_visible else None,
         "display_name": display_name,
         "direction":    evidence.get("direction") or evidence.get("entry_direction"),
     }
@@ -130,10 +139,15 @@ async def search_person_photo(
     video_id: str = Form(...),
     photo: UploadFile = File(...),
 ):
-    """Compare a temporary reference photo with this video's ReID gallery."""
+    """Compare a temporary reference photo with this video's multi-modal ReID gallery."""
     import cv2
     import numpy as np
-    from app.utils.person_reid import AppearanceEmbedder
+    from app.utils.face_quality import FaceQualityAssessor
+    from app.utils.person_reid import (
+        AppearanceEmbedder,
+        CompositeEmbedding,
+        compute_composite_similarity,
+    )
 
     if photo.content_type not in {"image/jpeg", "image/png", "image/webp"}:
         raise HTTPException(status_code=415, detail="Upload a JPEG, PNG, or WebP image.")
@@ -156,34 +170,56 @@ async def search_person_photo(
 
     gallery = job.get("person_gallery") or {}
     embedder = AppearanceEmbedder()
-    query = embedder.compute(reference)
+    face_assessor = FaceQualityAssessor()
+    ref_face_assessment = face_assessor.assess(reference)
+    ref_face_emb = face_assessor.extract_face_embedding(reference, ref_face_assessment)
+    query_comp = embedder.compute_composite(reference, face_embedding=ref_face_emb)
+    query = query_comp.combined
     del reference
     if not np.linalg.norm(query):
         raise HTTPException(status_code=422, detail="No usable person appearance found in the photo.")
 
+    def _to_vec(val):
+        if val is None:
+            return None
+        try:
+            arr = np.asarray(val, dtype=np.float32)
+            return arr if arr.size > 0 and np.linalg.norm(arr) > 1e-8 else None
+        except (TypeError, ValueError):
+            return None
+
     candidates = []
     for label, entry in gallery.items():
-        crop_path = entry.get("best_crop_path")
-        if not crop_path:
+        score = None
+        if entry.get("deep_embedding") is not None or entry.get("color_embedding") is not None or entry.get("face_embedding") is not None:
+            g_comp = CompositeEmbedding(
+                deep=_to_vec(entry.get("deep_embedding")),
+                color=_to_vec(entry.get("color_embedding")),
+                face=_to_vec(entry.get("face_embedding")),
+            )
+            score = compute_composite_similarity(query_comp, g_comp)
+        else:
+            embedding = _to_vec(entry.get("embedding"))
+            crop_path = entry.get("best_crop_path")
+            if embedding is None and crop_path:
+                crop = cv2.imread(str(crop_path))
+                if crop is not None:
+                    embedding = embedder.compute(crop)
+            if embedding is not None and embedding.shape == query.shape:
+                score = float(np.dot(query, embedding))
+        if score is None:
             continue
-        crop = cv2.imread(str(crop_path))
-        if crop is None:
-            continue
-        embedding = embedder.compute(crop)
-        if embedding.shape != query.shape or not np.linalg.norm(embedding):
-            continue
-        score = float(np.dot(query, embedding))
         candidates.append((score, label, entry))
     candidates.sort(reverse=True, key=lambda item: item[0])
     if not candidates:
         raise HTTPException(status_code=422, detail="Person crops or compatible embeddings are unavailable.")
 
-    threshold = float(os.getenv("TCE_PERSON_SEARCH_MIN_SIMILARITY", "0.72"))
+    threshold = float(os.getenv("TCE_PERSON_SEARCH_MIN_SIMILARITY", "0.66"))
     margin = float(os.getenv("TCE_PERSON_SEARCH_MIN_MARGIN", "0.04"))
     best_score, best_label, best_entry = candidates[0]
     matched = best_score >= threshold and (len(candidates) == 1 or best_score - candidates[1][0] >= margin)
     result = {"video_id": video_id, "matched": matched, "threshold": threshold,
-              "score_kind": "cosine similarity, not a probability", "candidates": []}
+              "score_kind": "multi-modal cosine similarity (not a probability)", "candidates": []}
     selected = candidates[:3] if not matched else candidates[:1]
     all_events = await event_repo.list_by_video(video_id)
     for score, label, entry in selected:
@@ -199,10 +235,20 @@ async def search_person_photo(
                 and abs((old.get("start_ms") or old.get("timestamp_ms") or 0) - start) <= 1500), None)
             if duplicate is None:
                 deduplicated.append(event)
-        crop_path = Path(entry.get("best_crop_path", ""))
-        crop_job_id = crop_path.parent.parent.name if crop_path.parent.name == "crops" else job["id"]
-        candidate = {"person_label": label, "similarity": round(score, 4),
-            "crop_url": _make_crop_url(str(crop_path) if crop_path.exists() else None, crop_job_id),
+        face_visible = bool(entry.get("face_visible", False))
+        raw_crop = entry.get("best_crop_path") if face_visible else None
+        crop_path = Path(raw_crop) if raw_crop else None
+        crop_exists = bool(crop_path and crop_path.exists())
+        crop_job_id = crop_path.parent.parent.name if (crop_path and crop_path.parent.name == "crops") else job["id"]
+        candidate = {
+            "person_label": label,
+            "display_name": entry.get("display_name") or label,
+            "identified": bool(entry.get("identified", face_visible)),
+            "similarity": round(score, 4),
+            "face_visible": face_visible and crop_exists,
+            "face_quality": float(entry.get("face_quality", 0.0)),
+            "face_reason": entry.get("face_reason", "no_face_detected"),
+            "crop_url": _make_crop_url(str(crop_path) if (face_visible and crop_exists) else None, crop_job_id),
             "activities": [
                 {**_enrich_event(event, job["id"]),
                  "clip_url": f"http://localhost:8000/api/v1/events/{event.get('id')}/clip" if event.get("id") else None}
@@ -233,8 +279,14 @@ async def get_timeline(video_id: str):
     latest_job = jobs_sorted[0] if jobs_sorted else None
     job_id = latest_job["id"] if latest_job else ""
 
-    # ── Enrich events with person labels and crop URLs ────────────────────────
-    enriched_events = [_enrich_event(evt, job_id) for evt in events]
+    # ── Person gallery ────────────────────────────────────────────────────────
+    # Built by s05 ReID pass, stored in job record under "person_gallery"
+    person_gallery: dict = {}
+    if latest_job:
+        person_gallery = latest_job.get("person_gallery") or {}
+
+    # ── Enrich events with person labels and face-gated crop URLs ─────────────
+    enriched_events = [_enrich_event(evt, job_id, person_gallery) for evt in events]
 
     # ── Categorize enriched events ────────────────────────────────────────────
     events_by_category: dict[str, list] = {
@@ -250,26 +302,36 @@ async def get_timeline(video_id: str):
     if latest_job:
         detected_objects = latest_job.get("detected_objects", [])
 
-    # ── Person gallery ────────────────────────────────────────────────────────
-    # Built by s05 ReID pass, stored in job record under "person_gallery"
-    person_gallery: dict = {}
-    if latest_job:
-        person_gallery = latest_job.get("person_gallery") or {}
-
-    # Build persons list for UI — one entry per unique "Person N"
+    # Build persons list for UI — strictly suppress portrait URL when no verified face
     persons: list[dict] = []
-    for label, entry in sorted(person_gallery.items()):
+    for label, entry in sorted(
+        person_gallery.items(),
+        key=lambda kv: (0 if kv[1].get("face_visible") else 1, kv[1].get("first_seen_ms", 0), kv[0]),
+    ):
+        face_visible = bool(entry.get("face_visible", False))
+        identified = bool(entry.get("identified", face_visible)) and face_visible
+        raw_crop_path = entry.get("best_crop_path") if face_visible else None
+        display_name = entry.get("display_name") or (label if identified else "Unidentified Person")
         persons.append({
             "person_label":      label,
+            "display_name":      display_name,
+            "identified":        identified,
+            "face_visible":      face_visible,
+            "face_quality":      float(entry.get("face_quality", 0.0)),
+            "face_reason":       entry.get("face_reason", "no_face_detected"),
             "description":       entry.get("description"),
             "first_seen_ms":     entry.get("first_seen_ms", 0),
             "last_seen_ms":      entry.get("last_seen_ms", 0),
             "observation_count": entry.get("observation_count", 0),
             "entry_direction":   entry.get("entry_direction"),
-            "crop_url":          _make_crop_url(entry.get("best_crop_path"), job_id),
+            # NEVER return a hair-only or non-face portrait URL to the dashboard
+            "crop_url":          _make_crop_url(raw_crop_path, job_id) if face_visible else None,
             "context_url":       _make_crop_url(entry.get("context_path"), job_id),
             "track_ids":         entry.get("track_ids", []),
         })
+
+    identified_count = sum(1 for p in persons if p["identified"])
+    unidentified_count = len(persons) - identified_count
 
     # ── Video metadata ─────────────────────────────────────────────────────────
     video_meta = video.get("metadata") or {}
@@ -303,8 +365,10 @@ async def get_timeline(video_id: str):
         "interaction_events": events_by_category["interaction"],
         "vehicle_events":     events_by_category["vehicle"],
         # Phase 7: Person identity data
-        "persons":            persons,
-        "person_gallery":     person_gallery,
-        "unique_persons":     len(persons),
-        "summary":            latest_job.get("summary") if latest_job else None,
+        "persons":              persons,
+        "person_gallery":       person_gallery,
+        "unique_persons":       len(persons),
+        "identified_persons":   identified_count,
+        "unidentified_persons": unidentified_count,
+        "summary":              latest_job.get("summary") if latest_job else None,
     }

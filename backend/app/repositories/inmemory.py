@@ -90,6 +90,10 @@ class InMemoryJobRepository:
     async def get_by_video(self, video_id: str) -> list[dict]:
         return [r for r in self._store.values() if r.get("video_id") == video_id]
 
+    async def delete(self, job_id: str) -> bool:
+        async with self._lock:
+            return self._store.pop(job_id, None) is not None
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # In-Memory Event Repository
@@ -122,6 +126,10 @@ class InMemoryEventRepository:
 
     async def get(self, event_id: str) -> dict | None:
         return self._store.get(event_id)
+
+    async def delete(self, event_id: str) -> bool:
+        async with self._lock:
+            return self._store.pop(event_id, None) is not None
 
     async def list(self, limit: int = 50, offset: int = 0) -> list[dict]:
         """Return all events, newest first (by created_at), with pagination."""

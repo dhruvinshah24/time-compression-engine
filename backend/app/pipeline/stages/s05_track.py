@@ -110,7 +110,7 @@ async def run(context: PipelineContext) -> StageResult:
             context.settings.get("tracker_max_lost_frames", 15))),
         min_confirmation_frames=int(context.settings.get(
             "tracker_min_confirm",
-            context.settings.get("tracker_min_confirmation_frames", 2))),
+            context.settings.get("tracker_min_confirmation_frames", 3))),
         min_detection_confidence=float(
             context.settings.get("detection_confidence", 0.25)
         ),
@@ -173,8 +173,7 @@ async def run(context: PipelineContext) -> StageResult:
         gallery = PersonGallery(
             embedder=embedder,
             similarity_threshold=float(
-                context.settings.get("reid_similarity_threshold",
-                                     0.52)   # matches SIMILARITY_THRESHOLD in person_reid.py
+                context.settings.get("reid_similarity_threshold", 0.56)
             ),
         )
 
@@ -185,12 +184,18 @@ async def run(context: PipelineContext) -> StageResult:
             output_dir=output_dir,
             embedder=embedder,
             gallery=gallery,
+            face_quality_threshold=float(
+                context.settings.get("face_quality_threshold", 0.62)
+            ),
         )
 
         gallery_dict = gallery.to_dict()
-        n_persons = len(set(track_to_label.values()))
+        n_persons = len(gallery_dict)
+        n_identified = sum(1 for e in gallery_dict.values() if e.get("identified"))
+        n_unidentified = n_persons - n_identified
         logs.append(
-            f"[{STAGE_NAME}] Pass 2 (ReID) complete: {n_persons} unique persons identified"
+            f"[{STAGE_NAME}] Pass 2 (ReID) complete: {n_persons} unique persons "
+            f"({n_identified} identified w/ face, {n_unidentified} unidentified)"
         )
 
         # List all identified persons
@@ -293,7 +298,9 @@ async def run(context: PipelineContext) -> StageResult:
     # ── Metrics ──────────────────────────────────────────────────────────────
     metrics = result.to_metrics_dict()
     metrics["total_input_detections"] = total_input_detections
-    metrics["unique_persons_identified"] = len(set(track_to_label.values()))
+    metrics["unique_persons_identified"] = len(gallery_dict) if gallery_dict else len(set(track_to_label.values()))
+    metrics["identified_persons_count"] = sum(1 for e in gallery_dict.values() if e.get("identified"))
+    metrics["unidentified_persons_count"] = metrics["unique_persons_identified"] - metrics["identified_persons_count"]
     metrics["tracks_with_activity"] = len(track_activities)
 
     save_stage_metrics(context.job_id, STAGE_NAME, metrics)

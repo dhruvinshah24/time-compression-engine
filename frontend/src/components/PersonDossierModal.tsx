@@ -10,12 +10,17 @@ import { useState } from 'react';
 
 interface Person {
   person_label: string;
+  display_name?: string;
+  identified?: boolean;
+  face_visible?: boolean;
+  face_quality?: number;
+  face_reason?: string;
   first_seen_ms: number;
   last_seen_ms: number;
   observation_count: number;
   entry_direction?: string;
-  crop_url?: string;
-  context_url?: string;
+  crop_url?: string | null;
+  context_url?: string | null;
   track_ids: number[];
 }
 
@@ -84,7 +89,11 @@ export default function PersonDossierModal({
   const durationSec = (person.last_seen_ms - person.first_seen_ms) / 1000;
   const coverage = durationSeconds > 0 ? Math.min((durationSec / durationSeconds) * 100, 100) : 0;
 
-  const personNum = parseInt(person.person_label.replace('Person ', '')) || 1;
+  const hasVerifiedFace = Boolean(person.face_visible && person.crop_url);
+  const displayLabel = hasVerifiedFace
+    ? (person.display_name || person.person_label)
+    : 'Unidentified Person';
+  const personNum = parseInt(person.person_label.replace(/\D+/g, '')) || 1;
   const accent = ACCENT_COLORS[(personNum - 1) % ACCENT_COLORS.length];
 
   return (
@@ -122,13 +131,15 @@ export default function PersonDossierModal({
                 <Shield size={15} />
               </div>
               <div>
-                <h2 className="text-sm font-bold text-white tracking-tight">{person.person_label}</h2>
+                <h2 className="text-sm font-bold text-white tracking-tight">{displayLabel}</h2>
                 <p className="text-[10px] font-mono text-white/25 uppercase tracking-[0.18em]">
-                  Forensic Dossier · Visual Identity Record
+                  {hasVerifiedFace
+                    ? `Forensic Dossier · Face Quality ${Math.round((person.face_quality ?? 0) * 100)}%`
+                    : 'Forensic Dossier · Face Not Clearly Visible (Photo Withheld)'}
                 </p>
               </div>
               <span className={`text-[10px] font-mono px-2.5 py-0.5 rounded border ${accent.border} ${accent.bg} ${accent.text} tracking-[0.15em]`}>
-                ID-{String(personNum).padStart(3, '0')}
+                {hasVerifiedFace ? `ID-${String(personNum).padStart(3, '0')}` : 'UNIDENTIFIED'}
               </span>
             </div>
             <button
@@ -182,14 +193,18 @@ export default function PersonDossierModal({
                 <AnimatePresence mode="wait">
                   {view === 'portrait' ? (
                     <motion.div key="portrait" initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 12 }} className="w-full flex justify-center p-6 pt-10">
-                      {person.crop_url && !imgError ? (
-                        <img src={person.crop_url} alt={person.person_label} className="max-h-[360px] object-contain rounded-xl" onError={() => setImgError(true)} />
+                      {hasVerifiedFace && person.crop_url && !imgError ? (
+                        <img src={person.crop_url} alt={displayLabel} className="max-h-[360px] object-contain rounded-xl" onError={() => setImgError(true)} />
                       ) : (
                         <div className="flex flex-col items-center gap-3 py-14">
                           <div className={`w-16 h-16 rounded-full border-2 border-dashed ${accent.border} flex items-center justify-center`}>
                             <User size={26} className={`${accent.text} opacity-60`} />
                           </div>
-                          <p className="text-[11px] font-mono text-white/25">No portrait available</p>
+                          <p className="text-[11px] font-mono text-white/40 text-center max-w-[260px]">
+                            {hasVerifiedFace
+                              ? 'Portrait unavailable'
+                              : 'Unidentified person — no clear face above threshold, photo hidden'}
+                          </p>
                         </div>
                       )}
                     </motion.div>
